@@ -2,15 +2,20 @@ import SwiftUI
 
 struct BallView: View {
     let number: Int
+    let table: Int
     let isActive: Bool
     let hintDelay: TimeInterval?
     var opacity: Double = 1.0
 
     @State private var hintOpacity: Double = 0
+    
+    private var ballColor: Color {
+        return GameModel.colorForTable(table)
+    }
 
     var body: some View {
         ZStack {
-            Circle().fill(Color.blue.opacity(0.95))
+            Circle().fill(ballColor.opacity(0.95))
             Circle().stroke(Color.white, lineWidth: 3)
             Text("\(number)")
                 .font(.custom("ChalkboardSE-Bold", size: 24))

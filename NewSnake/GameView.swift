@@ -53,15 +53,17 @@ struct GameView: View {
                         RoundedRectangle(cornerRadius: 24)
                             .stroke(GameModel.colorForTable(game.currentTable).opacity(0.6), lineWidth: 4)
 
-                        ForEach(game.tailSegments) { segment in
+                        ForEach(game.tailSegments, id: \.id) { segment in
                             TailSegmentView(number: segment.number, table: segment.table, opacity: segment.opacity)
                                 .frame(width: game.ballRadius * 2, height: game.ballRadius * 2)
                                 .position(segment.position)
+                                .id("segment-\(segment.id)-\(game.currentTable)")  // Force recreation on table change
                         }
 
                         ForEach(game.balls) { ball in
                             if !ball.isCollected {
                                 BallView(number: ball.number,
+                                         table: game.currentTable,
                                          isActive: ball.number == game.nextNumber,
                                          hintDelay: game.hintDelay,
                                          opacity: ball.opacity)
@@ -77,6 +79,7 @@ struct GameView: View {
                         )
                         .position(game.snakePosition)
                     }
+                    .id("gameboard-\(game.currentTable)-\(game.tailSegments.count)")  // Force complete board recreation
                     .frame(width: boardLength, height: boardLength)
                     .onAppear {
                         game.configureBoard(size: boardSize)
