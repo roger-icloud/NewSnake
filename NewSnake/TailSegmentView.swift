@@ -7,7 +7,7 @@ struct TailSegmentView: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(GameModel.colorForTable(table).opacity(0.72))
+            Circle().fill(GameModel.colorForTable(table).opacity(0.70))
             Circle().stroke(Color.white.opacity(0.85), lineWidth: 3)
             Text("\(number)")
                 .font(.custom("ChalkboardSE-Bold", size: 22))
@@ -18,5 +18,8 @@ struct TailSegmentView: View {
         }
         .opacity(opacity)
         .shadow(radius: 3)
+        .onAppear {
+            print("TailSegmentView: Table \(table) - Color: \(GameModel.colorForTable(table))")
+        }
     }
 }

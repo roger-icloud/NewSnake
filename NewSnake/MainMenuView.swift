@@ -16,8 +16,10 @@ struct MainMenuView: View {
                 }
                 .transition(.move(edge: .trailing))
             } else if showingPuzzle, let user = userManager.currentUser {
-                SnakePuzzleView(userId: user.id, userManager: userManager, initialTable: nil)
-                    .transition(.move(edge: .trailing))
+                SnakePuzzleView(userId: user.id, userManager: userManager, initialTable: nil) {
+                    showingPuzzle = false
+                }
+                .transition(.move(edge: .trailing))
             } else {
                 menuContent
                     .transition(.move(edge: .leading))

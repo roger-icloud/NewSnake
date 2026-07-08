@@ -12,6 +12,7 @@ struct SnakeHeadView: View {
                                      center: .topLeading,
                                      startRadius: 4,
                                      endRadius: diameter))
+                .overlay(Circle().stroke(Color.black, lineWidth: 4))
                 .overlay(Circle().stroke(Color.white, lineWidth: 3))
                 .shadow(radius: 6)
                 .frame(width: diameter, height: diameter)

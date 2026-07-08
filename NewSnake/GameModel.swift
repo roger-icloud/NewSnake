@@ -23,6 +23,7 @@ struct NumberBall: Identifiable, Equatable {
 struct SnakeSegment: Identifiable, Equatable {
     let id = UUID()
     let number: Int
+    let table: Int
     var position: CGPoint
     var opacity: Double = 1.0
 }
@@ -42,7 +43,7 @@ final class GameModel: ObservableObject {
     @Published var recentlyCompletedTable: Int? = nil
     @Published var completionMessage: String = ""
 
-    let snakeRadius: CGFloat = 18
+    let snakeRadius: CGFloat = 20.5
     let ballRadius: CGFloat = 24
     let movementSpeed: CGFloat = 600
     let collisionPadding: CGFloat = 6
@@ -197,7 +198,7 @@ final class GameModel: ObservableObject {
         guard distance <= snakeRadius + ballRadius + collisionPadding else { return }
 
         balls[index].isCollected = true
-        let newSegment = SnakeSegment(number: ball.number, position: ball.position, opacity: 0.0)
+        let newSegment = SnakeSegment(number: ball.number, table: currentTable, position: ball.position, opacity: 0.0)
         tailSegments.append(newSegment)
         nextNumber += currentTable
         fadeInSegment(id: newSegment.id)

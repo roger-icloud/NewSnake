@@ -20,6 +20,7 @@ struct GameView: View {
     @State private var controlMode: ControlMode = .tilt
     @State private var showUserSelection = false
     @State private var showTableSelector = false
+    @State private var previousOrientation: UIInterfaceOrientationMask? = nil
 
     private let timer = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
 
@@ -53,7 +54,7 @@ struct GameView: View {
                             .stroke(GameModel.colorForTable(game.currentTable).opacity(0.6), lineWidth: 4)
 
                         ForEach(game.tailSegments) { segment in
-                            TailSegmentView(number: segment.number, table: game.currentTable, opacity: segment.opacity)
+                            TailSegmentView(number: segment.number, table: segment.table, opacity: segment.opacity)
                                 .frame(width: game.ballRadius * 2, height: game.ballRadius * 2)
                                 .position(segment.position)
                         }
@@ -146,6 +147,16 @@ struct GameView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.systemBackground))
+            .onAppear {
+                if #available(iOS 16.0, *) {
+                    lockOrientation()
+                }
+            }
+            .onDisappear {
+                if #available(iOS 16.0, *) {
+                    unlockOrientation()
+                }
+            }
             .background(KeyboardResponderView(keyboardController: keyboard).frame(width: 0, height: 0))
             .onReceive(timer) { now in
                 let dt = now.timeIntervalSince(lastUpdate)
@@ -276,5 +287,42 @@ struct GameView: View {
         }
         .frame(width: size, height: size)
         .onAppear { joystick.joystickPosition = CGPoint(x: center, y: center) }
+    }
+    
+    // MARK: - Orientation Management
+    @available(iOS 16.0, *)
+    private func lockOrientation() {
+        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        
+        // Store current orientation (assume portrait as default for now)
+        previousOrientation = .portrait
+        
+        // Lock to current orientation
+        let currentOrientation = windowScene.interfaceOrientation
+        let orientationMask: UIInterfaceOrientationMask
+        
+        switch currentOrientation {
+        case .portrait:
+            orientationMask = .portrait
+        case .landscapeLeft:
+            orientationMask = .landscapeLeft
+        case .landscapeRight:
+            orientationMask = .landscapeRight
+        case .portraitUpsideDown:
+            orientationMask = .portraitUpsideDown
+        default:
+            orientationMask = .portrait
+        }
+        
+        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: orientationMask))
+    }
+    
+    @available(iOS 16.0, *)
+    private func unlockOrientation() {
+        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let previousOrientation = previousOrientation else { return }
+        
+        // Restore to portrait orientation (default)
+        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: previousOrientation))
     }
 }
