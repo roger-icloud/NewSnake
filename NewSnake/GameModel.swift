@@ -246,15 +246,17 @@ final class GameModel: ObservableObject {
         if let progress = userManager.loadProgress(for: userId) {
             completions = progress.completions
             currentTable = tableOrder.contains(progress.currentTable) ? progress.currentTable : (tableOrder.first ?? 1)
+            nextNumber = progress.nextNumber
             windowedMode = progress.windowedMode
         } else {
             currentTable = tableOrder.first ?? 1
+            nextNumber = currentTable
             windowedMode = false
         }
     }
 
     private func saveProgress() {
-        let progress = UserProgress(userId: userId, completions: completions, currentTable: currentTable, windowedMode: windowedMode)
+        let progress = UserProgress(userId: userId, completions: completions, currentTable: currentTable, nextNumber: nextNumber, windowedMode: windowedMode)
         userManager.saveProgress(progress)
     }
 

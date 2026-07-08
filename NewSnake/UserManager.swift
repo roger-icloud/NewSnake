@@ -23,6 +23,7 @@ struct UserProgress: Codable {
     let userId: UUID
     var completions: [Int: Int]
     var currentTable: Int
+    var nextNumber: Int
     var windowedMode: Bool
 }
 
@@ -114,7 +115,7 @@ final class UserManager: ObservableObject {
 
     func loadProgress(for userId: UUID) -> UserProgress? {
         if let user = users.first(where: { $0.id == userId }), user.isGuest {
-            return UserProgress(userId: userId, completions: sessionProgress, currentTable: 1, windowedMode: false)
+            return UserProgress(userId: userId, completions: sessionProgress, currentTable: 1, nextNumber: 1, windowedMode: false)
         }
         
         let key = "NewSnake.progress.\(userId.uuidString)"
