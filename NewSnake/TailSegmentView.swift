@@ -18,8 +18,5 @@ struct TailSegmentView: View {
         }
         .opacity(opacity)
         .shadow(radius: 3)
-        .onAppear {
-            print("TailSegmentView: Table \(table) - Color: \(GameModel.colorForTable(table))")
-        }
     }
 }

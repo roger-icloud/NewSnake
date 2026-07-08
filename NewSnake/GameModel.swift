@@ -26,6 +26,14 @@ struct SnakeSegment: Identifiable, Equatable {
     let table: Int
     var position: CGPoint
     var opacity: Double = 1.0
+    
+    // Migration initializer for legacy segments without table
+    init(number: Int, position: CGPoint, opacity: Double = 1.0, table: Int = 1) {
+        self.number = number
+        self.position = position
+        self.opacity = opacity
+        self.table = table
+    }
 }
 
 @MainActor
@@ -198,7 +206,7 @@ final class GameModel: ObservableObject {
         guard distance <= snakeRadius + ballRadius + collisionPadding else { return }
 
         balls[index].isCollected = true
-        let newSegment = SnakeSegment(number: ball.number, table: currentTable, position: ball.position, opacity: 0.0)
+        let newSegment = SnakeSegment(number: ball.number, position: ball.position, opacity: 0.0, table: currentTable)
         tailSegments.append(newSegment)
         nextNumber += currentTable
         fadeInSegment(id: newSegment.id)
