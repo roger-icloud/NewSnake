@@ -15,7 +15,7 @@ struct TailSegmentView: View {
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
                 .padding(.horizontal, 4)
-                .foregroundColor(.red)
+                .foregroundColor(.white)
         }
         .opacity(opacity)
         .shadow(radius: 3)
