@@ -78,7 +78,7 @@ struct MainMenuView: View {
 
             // Guest player option
             Button {
-                let guestUser = userManager.createGuestUser()
+                _ = userManager.createGuestUser()
                 showingGame = true
             } label: {
                 VStack(spacing: 16) {

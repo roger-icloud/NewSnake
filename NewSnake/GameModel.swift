@@ -198,6 +198,29 @@ final class GameModel: ObservableObject {
         updateTailPositions()
         collectIfNeeded()
     }
+    
+    // Direct position control for touch input
+    func updateDirectPosition(_ newPosition: CGPoint) {
+        guard !isComplete, boardSize.width > 0, boardSize.height > 0 else { return }
+        
+        // Store current position before collection
+        let beforeCollectionPosition = snakePosition
+        
+        // Update position
+        snakePosition = clamped(position: newPosition)
+        recordHeadPosition()
+        updateTailPositions()
+        
+        // Handle collection without interrupting movement
+        collectIfNeededWithoutStop()
+        
+        // Ensure movement continues smoothly
+        if snakePosition == beforeCollectionPosition {
+            // If collection caused position reset, restore the intended position
+            snakePosition = clamped(position: newPosition)
+            recordHeadPosition()
+        }
+    }
 
     private func collectIfNeeded() {
         guard let index = balls.firstIndex(where: { $0.number == nextNumber && !$0.isCollected }) else { return }
@@ -206,10 +229,11 @@ final class GameModel: ObservableObject {
         guard distance <= snakeRadius + ballRadius + collisionPadding else { return }
 
         balls[index].isCollected = true
-        let newSegment = SnakeSegment(number: ball.number, position: ball.position, opacity: 0.0, table: currentTable)
+        let tailPosition = calculateTailPosition(for: tailSegments.count)
+        let newSegment = SnakeSegment(number: ball.number, position: tailPosition, opacity: 1.0, table: currentTable)
         tailSegments.append(newSegment)
         nextNumber += currentTable
-        fadeInSegment(id: newSegment.id)
+        // No fade-in - segment appears instantly
 
         if windowedMode && nextSpawnMultiplier <= targetBallCount {
             let value = nextSpawnMultiplier * currentTable
@@ -223,6 +247,45 @@ final class GameModel: ObservableObject {
 
         if tailSegments.count >= targetBallCount { completeRun() }
         else { updateTailPositions() }
+    }
+    
+    // Collection without stopping movement for direct touch control
+    private func collectIfNeededWithoutStop() {
+        guard let index = balls.firstIndex(where: { $0.number == nextNumber && !$0.isCollected }) else { return }
+        let ball = balls[index]
+        let distance = hypot(snakePosition.x - ball.position.x, snakePosition.y - ball.position.y)
+        guard distance <= snakeRadius + ballRadius + collisionPadding else { return }
+
+        balls[index].isCollected = true
+        let tailPosition = calculateTailPosition(for: tailSegments.count)
+        let newSegment = SnakeSegment(number: ball.number, position: tailPosition, opacity: 1.0, table: currentTable)
+        tailSegments.append(newSegment)
+        nextNumber += currentTable
+
+        if windowedMode && nextSpawnMultiplier <= targetBallCount {
+            let value = nextSpawnMultiplier * currentTable
+            let activePositions = balls.filter { !$0.isCollected }.map(\.position)
+            let position = randomBallPosition(avoiding: activePositions)
+            let newBall = NumberBall(number: value, position: position, opacity: 0.0)
+            balls.append(newBall)
+            nextSpawnMultiplier += 1
+            fadeInBall(id: newBall.id)
+        }
+
+        // Don't call updateTailPositions() here - it's already called in updateDirectPosition
+        if tailSegments.count >= targetBallCount { completeRun() }
+    }
+    
+    // Calculate the position for a new tail segment (behind the existing tail)
+    private func calculateTailPosition(for segmentCount: Int) -> CGPoint {
+        guard segmentCount > 0 else {
+            return snakePosition
+        }
+        
+        // Position the new segment behind the LAST existing segment
+        // If we have 3 segments, the new one should be at position 4 (behind segment 3)
+        let distanceBehindHead = CGFloat(segmentCount + 1) * segmentSpacing
+        return historicalPosition(distanceBehindHead: distanceBehindHead) ?? snakePosition
     }
 
     private func completeRun() {

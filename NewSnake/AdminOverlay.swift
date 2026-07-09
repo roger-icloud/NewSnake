@@ -60,6 +60,7 @@ struct AdminOverlay: View {
                             modeButton(.tilt,     icon: "gyroscope",      label: "Tilt")
                             modeButton(.joystick, icon: "gamecontroller",  label: "Joystick")
                             modeButton(.keyboard, icon: "keyboard",        label: "Keys")
+                            modeButton(.touch,    icon: "hand.tap",        label: "Touch")
                         }
                     }
 
