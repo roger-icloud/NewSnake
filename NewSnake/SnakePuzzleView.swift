@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// Size of the board container, used to compute all centres in board-local space.
 struct BoardSizeKey: PreferenceKey {
@@ -95,35 +96,93 @@ struct SnakePuzzleView: View {
     @State private var segments: [PuzzleSegment] = []
     @State private var numberQueue: [Int] = []            // remaining numbers, presented one at a time
     @State private var boardSize: CGSize = .zero             // measured once; drives all computed centres
-    @State private var segmentCenters: [Int: CGPoint] = [:]   // array index -> centre (board-local)
     @State private var numberCenter: CGPoint = .zero          // resting centre of the current piece (board-local)
     @State private var targetedIndex: Int? = nil             // segment currently hovered
     @State private var errorSegmentIndex: Int? = nil         // segment flashing red after a wrong drop
-    @State private var dragPoint: CGPoint? = nil             // DEBUG: computed object centre during drag
-    
-    // Head animation (exact from NumberSnake)
-    @State private var headPosition: CGPoint = .zero
-    @State private var isAnimatingHead = false
-    @State private var recordedPath: [CGPoint] = []  // Record head's actual path as it moves
-    @State private var animationTimer: Timer?
-    @State private var animationStartTime: Date?
-    @State private var animationPhase: Int = 0  // 0: perimeter phase, 1: exit phase, 2: fade-out phase, 3: table display phase, 4: well done fade phase, 5: complete
-    @State private var segmentPositions: [Int: CGPoint] = [:]  // Current positions of all segments
-    @State private var showingWellDone = false  // Show well done message
-    @State private var snakeOpacity: CGFloat = 1.0  // For fade-out phase
-    @State private var currentTableItem: Int = 0  // Current multiplication table item being displayed (0-11)
-    @State private var tableItemOpacity: CGFloat = 0.0  // For cross-fade transition
-    @State private var exitCompleteTime: Date?  // When exit phase completed
-    @State private var exitedSegments: Set<Int> = []  // Segments that have exited the board
-    @State private var wellDoneOpacity: CGFloat = 1.0  // For well done fade phase
-    @State private var wellDoneFadeStartTime: Date?  // When well done fade phase started
+    @State private var magnifyingRingOpacity: Double = 0
+    @State private var completionMessageOpacity: Double = 0
+    @State private var previousMagnifyingState: MagnifyingState = .none
+    @StateObject private var controller = SnakeAnimationController()
+    private let timer = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
     
     private let puzzleSpace = "puzzleSpace"
-    private let segmentSize: CGFloat = 61          // segment + head diameter (game-like)
-    private let segmentSpacing: CGFloat = 58       // centre-to-centre along the curve (~touching)
+    private let segmentSize: CGFloat = 48          // game ball size
+    private let headDiameter: CGFloat = 41         // game snake head diameter (snakeRadius * 2)
     private let hoverThreshold: CGFloat = 34       // catch radius; < spacing so neighbours don't grab
-    private let debugMode = false   // DEBUG: overlay + console logging; set true to re-enable
     
+    /// Magnifying glass ring shown during completion.
+    private var magnifyingRing: some View {
+        Circle()
+            .stroke(Color.yellow, lineWidth: 4)
+            .frame(width: 120, height: 120)
+            .position(controller.magnifyingPoint)
+            .opacity(magnifyingRingOpacity)
+            .animation(.easeInOut(duration: 0.5), value: magnifyingRingOpacity)
+    }
+    
+    /// Completion message shown in the centre of the board.
+    private var completionMessage: some View {
+        Text("Puzzle completed\nWell Done!")
+            .font(.system(size: 28, weight: .bold))
+            .multilineTextAlignment(.center)
+            .foregroundColor(.primary)
+            .padding(.horizontal, 20)
+            .opacity(completionMessageOpacity)
+            .animation(.easeInOut(duration: 0.5), value: completionMessageOpacity)
+            .position(controller.magnifyingPoint)
+    }
+    
+    /// A helper segment view rendered at double size under the magnifying lens.
+    private func magnifiedSegmentView(for index: Int) -> some View {
+        let segment = segments[index]
+        if segment.isHead {
+            return AnyView(
+                SnakeHeadView(color: snakeColor, diameter: headDiameter, tableNumber: table, magnifyScale: controller.magnifyScale(forSegmentIndex: index))
+                    .scaleEffect(2)
+            )
+        } else {
+            return AnyView(
+                SnakeSegmentView(
+                    number: segment.currentNumber ?? segment.expectedNumber,
+                    table: table,
+                    isBlank: segment.isBlank,
+                    state: segment.state,
+                    isHovered: false,
+                    isError: errorSegmentIndex == index,
+                    size: segmentSize,
+                    magnifyScale: controller.magnifyScale(forSegmentIndex: index)
+                )
+                .scaleEffect(2)
+            )
+        }
+    }
+    
+    /// The segment currently under the magnifying glass, drawn on top with a masking disc.
+    private var magnifyingLens: some View {
+        let index = controller.magnifyingIndex
+        guard controller.magnifyingState != .none, segments.indices.contains(index) else {
+            return AnyView(EmptyView())
+        }
+        return AnyView(
+            ZStack(alignment: .center) {
+                Circle()
+                    .fill(Color(.secondarySystemBackground))
+                    .frame(width: 220, height: 220)
+                
+                // Current segment under the lens (fades during the final fade-out).
+                magnifiedSegmentView(for: index)
+                    .opacity(controller.fadeOpacity)
+                
+                // Next segment sliding over the current one during a cover transition.
+                if let coverIndex = controller.magnifyingCoverIndex, segments.indices.contains(coverIndex) {
+                    magnifiedSegmentView(for: coverIndex)
+                        .offset(controller.coverOffset)
+                }
+            }
+            .position(controller.magnifyingPoint)
+        )
+    }
+
     /// Snake colour for this table, mirroring the game's segment colour.
     private var snakeColor: Color {
         let c = TableColors.colorComponentsForTable(table)
@@ -163,7 +222,7 @@ struct SnakePuzzleView: View {
                             ForEach(Array(segments.enumerated()), id: \.element.index) { index, segment in
                                 Group {
                                     if segment.isHead {
-                                        SnakeHeadView(color: snakeColor, diameter: segmentSize - 8, tableNumber: table)
+                                        SnakeHeadView(color: snakeColor, diameter: headDiameter, tableNumber: table, magnifyScale: controller.magnifyScale(forSegmentIndex: index))
                                     } else {
                                         SnakeSegmentView(
                                             number: segment.currentNumber ?? segment.expectedNumber,
@@ -172,11 +231,13 @@ struct SnakePuzzleView: View {
                                             state: segment.state,
                                             isHovered: targetedIndex == index,
                                             isError: errorSegmentIndex == index,
-                                            size: segmentSize
+                                            size: segmentSize,
+                                            magnifyScale: controller.magnifyScale(forSegmentIndex: index)
                                         )
                                     }
                                 }
-                                .position(curvePosition(index: index, in: renderSize(boardGeoSize)))
+                                .position(controller.position(forSegmentIndex: index))
+                                .opacity((index < controller.magnifyingIndex || (index == controller.magnifyingIndex && controller.magnifyingState != .none) || (controller.magnifyingCoverIndex.map { $0 == index } ?? false)) ? 0 : 1)
                                 
                             }
 
@@ -194,15 +255,28 @@ struct SnakePuzzleView: View {
                                     }
                                 )
                                 .id(number)
-                                .position(spawnPosition(in: renderSize(boardGeoSize)))
+                                .position(spawnPosition(in: boardGeoSize))
                             }
+
+                            // Magnifying lens during completion animation
+                            if controller.magnifyingState != .none {
+                                magnifyingLens
+                            }
+
+                            // Magnifying ring during completion animation
+                            magnifyingRing
+
+                            // Completion message shown after the snake disappears
+                            completionMessage
 
                                                     }
                         .coordinateSpace(name: puzzleSpace)
                         .frame(width: boardLength, height: boardLength)
                         .onAppear {
                             boardSize = boardGeoSize
-                            recomputeCenters()
+                            if segments.isEmpty && !showingTableSelector {
+                                setupPuzzle()
+                            }
                         }
 
                         // Controls on RHS
@@ -245,48 +319,22 @@ struct SnakePuzzleView: View {
                                         .clipShape(Circle())
                                         .shadow(radius: 4)
                                 }
-
-                                DevelopmentLogButton()
                             }
                             .padding(.horizontal, 16)
                             .padding(.top, 8)
 
                             // Table indicator with change button
-                            VStack(spacing: 4) {
-                                HStack {
-                                    Text("Table \(table) Puzzle  ·  \(isComplete ? "Snake complete" : "Drag the number to its place")")
-                                        .font(.custom("ChalkboardSE-Regular", size: 15))
-                                        .foregroundColor(.secondary)
-                                    Button(action: {
-                                        showingTableSelector = true
-                                    }) {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                            .font(.system(size: 18))
-                                            .foregroundColor(.blue)
-                                            .padding(4)
-                                    }
-                                }
-                                
-                                // Well done marquee
-                                if isComplete {
-                                    HStack {
-                                        Spacer()
-                                        Text("🎉 Well done! Puzzle completed! 🎉")
-                                            .font(.custom("ChalkboardSE-Bold", size: 16))
-                                            .foregroundColor(.green)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .background(
-                                                Capsule()
-                                                    .fill(Color.green.opacity(0.1))
-                                                    .overlay(
-                                                        Capsule()
-                                                            .stroke(Color.green.opacity(0.3), lineWidth: 1)
-                                                    )
-                                            )
-                                        Spacer()
-                                    }
-                                    .transition(.opacity.combined(with: .scale))
+                            HStack {
+                                Text("Table \(table) Puzzle  ·  \(isComplete ? "Snake complete" : "Drag the number to its place")")
+                                    .font(.custom("ChalkboardSE-Regular", size: 15))
+                                    .foregroundColor(.secondary)
+                                Button(action: {
+                                    showingTableSelector = true
+                                }) {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 18))
+                                        .foregroundColor(.blue)
+                                        .padding(4)
                                 }
                             }
 
@@ -328,62 +376,17 @@ struct SnakePuzzleView: View {
                     .padding(.top, 8)
 
                     // Table indicator with change button
-                    VStack(spacing: 4) {
-                        HStack {
-                            Text("Table \(table) Puzzle  ·  \(isComplete ? "Snake complete" : "Drag the number to its place")")
-                                .font(.custom("ChalkboardSE-Regular", size: 15))
-                                .foregroundColor(.secondary)
-                            Button(action: {
-                                showingTableSelector = true
-                            }) {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .font(.system(size: 18))
-                                    .foregroundColor(.blue)
-                                    .padding(4)
-                            }
-                        }
-                        
-                        // Well done marquee with celebration animation
-                        if isComplete {
-                            HStack {
-                                Spacer()
-                                VStack(spacing: 4) {
-                                    HStack {
-                                        ForEach(0..<3, id: \.self) { _ in
-                                            Text("🎉")
-                                                .font(.title2)
-                                                .scaleEffect(false ? 1.2 : 1.0)
-                                                .animation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: false)
-                                        }
-                                    }
-                                    Text("Puzzle completed!")
-                                        .font(.custom("ChalkboardSE-Bold", size: 16))
-                                        .foregroundColor(.green)
-                                        .scaleEffect(false ? 1.1 : 1.0)
-                                        .animation(.spring(response: 0.5, dampingFraction: 0.6), value: false)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(
-                                    Capsule()
-                                        .fill(Color.green.opacity(0.1))
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(Color.green.opacity(0.3), lineWidth: 1)
-                                        )
-                                        .shadow(color: .green.opacity(0.3), radius: false ? 8 : 4)
-                                )
-                                Spacer()
-                            }
-                            .transition(.asymmetric(
-                                insertion: .scale(scale: 0.5).combined(with: .opacity),
-                                removal: .opacity
-                            ))
-                            .onAppear {
-                                // Trigger confetti effect
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                                }
-                            }
+                    HStack {
+                        Text("Table \(table) Puzzle  ·  \(isComplete ? "Snake complete" : "Drag the number to its place")")
+                            .font(.custom("ChalkboardSE-Regular", size: 15))
+                            .foregroundColor(.secondary)
+                        Button(action: {
+                            showingTableSelector = true
+                        }) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 18))
+                                .foregroundColor(.blue)
+                                .padding(4)
                         }
                     }
 
@@ -406,7 +409,7 @@ struct SnakePuzzleView: View {
                             ForEach(Array(segments.enumerated()), id: \.element.index) { index, segment in
                                 Group {
                                     if segment.isHead {
-                                        SnakeHeadView(color: snakeColor, diameter: segmentSize - 8, tableNumber: table)
+                                        SnakeHeadView(color: snakeColor, diameter: headDiameter, tableNumber: table, magnifyScale: controller.magnifyScale(forSegmentIndex: index))
                                     } else {
                                         SnakeSegmentView(
                                             number: segment.currentNumber ?? segment.expectedNumber,
@@ -415,11 +418,13 @@ struct SnakePuzzleView: View {
                                             state: segment.state,
                                             isHovered: targetedIndex == index,
                                             isError: errorSegmentIndex == index,
-                                            size: segmentSize
+                                            size: segmentSize,
+                                            magnifyScale: controller.magnifyScale(forSegmentIndex: index)
                                         )
                                     }
                                 }
-                                .position(curvePosition(index: index, in: renderSize(boardGeoSize)))
+                                .position(controller.position(forSegmentIndex: index))
+                                .opacity((index < controller.magnifyingIndex || (index == controller.magnifyingIndex && controller.magnifyingState != .none) || (controller.magnifyingCoverIndex.map { $0 == index } ?? false)) ? 0 : 1)
                                 
                             }
                             
@@ -437,16 +442,28 @@ struct SnakePuzzleView: View {
                                     }
                                 )
                                 .id(number)   // fresh view per number so its offset resets
-                                .position(spawnPosition(in: renderSize(boardGeoSize)))
+                                .position(spawnPosition(in: boardGeoSize))
                             }
+
+                            // Magnifying lens during completion animation
+                            if controller.magnifyingState != .none {
+                                magnifyingLens
+                            }
+
+                            // Magnifying ring during completion animation
+                            magnifyingRing
+
+                            // Completion message shown after the snake disappears
+                            completionMessage
+
                         }
                         .coordinateSpace(name: puzzleSpace)   // board-local == drag space == centre space
                         .frame(width: boardLength, height: boardLength)
                         .onAppear {
-                            print("🐍 Puzzle board appeared - boardGeoSize: \(boardGeoSize)")
                             boardSize = boardGeoSize
-                            recomputeCenters()
-                            print("🐍 Board size set: \(boardSize), segments count: \(segments.count)")
+                            if segments.isEmpty && !showingTableSelector {
+                                setupPuzzle()
+                            }
                         }
                     .padding(.horizontal, 12)
 
@@ -456,11 +473,11 @@ struct SnakePuzzleView: View {
                 }
             }
             .onAppear {
-                // Use initialTable if provided, otherwise show selector
+                // Use initialTable if provided, otherwise show selector.
+                // The board's onAppear will handle setup once the board size is known.
                 if let initialTable = initialTable {
                     table = initialTable
                     showingTableSelector = false
-                    setupPuzzle()
                 }
             }
             .sheet(isPresented: $showingTableSelector) {
@@ -469,27 +486,18 @@ struct SnakePuzzleView: View {
                     resetPuzzle()
                 })
             }
+            .onReceive(timer) { _ in
+                if controller.isReplaying {
+                    controller.updateReplay()
+                }
+            }
+            .onChange(of: controller.magnifyingState) { newState in
+                if previousMagnifyingState == .fading, newState == .none {
+                    runCelebrationSequence()
+                }
+                previousMagnifyingState = newState
+            }
         }
-    }
-    
-    /// The size used for RENDERING must match the size used for HIT-TESTING
-    /// (`boardSize`), otherwise the non-linear curve maps segments away from
-    /// their catch-zones. Fall back to the geometry size only before the board
-    /// has been measured.
-    private func renderSize(_ geometrySize: CGSize) -> CGSize {
-        boardSize == .zero ? geometrySize : boardSize
-    }
-    
-    /// Recompute every centre from the measured board size. One source of truth,
-    /// the same board-local space the segments and the piece are drawn in.
-    private func recomputeCenters() {
-        guard boardSize != .zero, !segments.isEmpty else { return }
-        var centers: [Int: CGPoint] = [:]
-        for index in segments.indices {
-            centers[index] = curvePosition(index: index, in: boardSize)
-        }
-        segmentCenters = centers
-        numberCenter = spawnPosition(in: boardSize)
     }
     
     /// Generate snake path using the shape library
@@ -507,23 +515,6 @@ struct SnakePuzzleView: View {
         }
     }
 
-    /// Position for a segment - animated or normal snake path
-    private func curvePosition(index: Int, in size: CGSize) -> CGPoint {
-        // Use animated position during snake animation
-        if isAnimatingHead {
-            return animatedPosition(for: index, in: size)
-        }
-        
-        // Normal snake path from shape library
-        guard !snakePath.isEmpty, index < snakePath.count else {
-            // Fallback to vertical line if path is invalid
-            let centerX = size.width / 2
-            let margin: CGFloat = segmentSize + 20
-            return CGPoint(x: centerX, y: margin + CGFloat(index) * segmentSpacing)
-        }
-        return snakePath[index]
-    }
-
     /// Spawn point for the loose number, in board-local coordinates.
     /// Ensures spawn position is at least 100pt away from all snake segments.
     private func spawnPosition(in size: CGSize) -> CGPoint {
@@ -535,7 +526,7 @@ struct SnakePuzzleView: View {
         // Check distance from all snake segments
         var minSegmentDistance: CGFloat = .infinity
         for index in segments.indices {
-            let segmentPos = curvePosition(index: index, in: size)
+            let segmentPos = controller.position(forSegmentIndex: index)
             let distance = hypot(candidate.x - segmentPos.x, candidate.y - segmentPos.y)
             minSegmentDistance = min(minSegmentDistance, distance)
         }
@@ -551,7 +542,7 @@ struct SnakePuzzleView: View {
             for corner in corners {
                 var cornerDistance: CGFloat = .infinity
                 for index in segments.indices {
-                    let segmentPos = curvePosition(index: index, in: size)
+                    let segmentPos = controller.position(forSegmentIndex: index)
                     let distance = hypot(corner.x - segmentPos.x, corner.y - segmentPos.y)
                     cornerDistance = min(cornerDistance, distance)
                 }
@@ -563,6 +554,37 @@ struct SnakePuzzleView: View {
         }
 
         return candidate
+    }
+
+    /// A clockwise tour around the board edges, starting from the corner nearest to the snake head.
+    private func perimeterTourPath(startingFrom head: CGPoint, in size: CGSize) -> [CGPoint] {
+        let margin: CGFloat = 30
+        let w = size.width
+        let h = size.height
+        let corners: [CGPoint] = [
+            CGPoint(x: margin, y: margin),
+            CGPoint(x: w - margin, y: margin),
+            CGPoint(x: w - margin, y: h - margin),
+            CGPoint(x: margin, y: h - margin)
+        ]
+
+        var nearestIndex = 0
+        var nearestDistance = CGFloat.infinity
+        for (i, corner) in corners.enumerated() {
+            let d = hypot(corner.x - head.x, corner.y - head.y)
+            if d < nearestDistance {
+                nearestDistance = d
+                nearestIndex = i
+            }
+        }
+
+        var points: [CGPoint] = []
+        for i in 0..<4 {
+            points.append(corners[(nearestIndex + i) % 4])
+        }
+        // Bring the head back to the top edge before the magnifying point (centre).
+        points.append(CGPoint(x: w / 2, y: margin))
+        return points
     }
 
     private func setupPuzzle() {
@@ -605,18 +627,39 @@ struct SnakePuzzleView: View {
         numberQueue = blanks.shuffled()
         targetedIndex = nil
         errorSegmentIndex = nil
-        recomputeCenters()
-        
-        print("🐍 Puzzle setup complete with \(segments.count) segments")
-        print("🐍 Using inherited shape library animation")
+
+        // Configure the physics controller with the static puzzle layout.
+        let magnifyingPoint = CGPoint(x: effectiveSize.width / 2, y: effectiveSize.height / 2)
+        let head = snakePath.first ?? .zero
+        let dx = magnifyingPoint.x - head.x
+        let dy = magnifyingPoint.y - head.y
+        let length = hypot(dx, dy)
+        let unitX = length > 0 ? dx / length : 1.0
+        let unitY = length > 0 ? dy / length : 0.0
+        let exitDistance = max(effectiveSize.width, effectiveSize.height) * 1.5
+        let exitPoint = CGPoint(
+            x: magnifyingPoint.x + unitX * exitDistance,
+            y: magnifyingPoint.y + unitY * exitDistance
+        )
+        let tour = perimeterTourPath(startingFrom: head, in: effectiveSize)
+        let completionPath = [head] + tour + [magnifyingPoint, exitPoint]
+        controller.configurePuzzle(
+            boardSize: effectiveSize,
+            snakePath: snakePath,
+            magnifyingPoint: magnifyingPoint,
+            recordedPath: completionPath
+        )
+
+        numberCenter = spawnPosition(in: effectiveSize)
     }
     
     /// Nearest blank segment to a point, regardless of threshold (used for hover + diagnostics).
     private func nearestBlankSegment(to point: CGPoint) -> (index: Int, center: CGPoint, distance: CGFloat)? {
         var result: (index: Int, center: CGPoint, distance: CGFloat)? = nil
-        for (index, centre) in segmentCenters {
+        for index in segments.indices {
             let segment = segments[index]
             guard segment.isBlank, segment.state == .blank else { continue }
+            let centre = controller.position(forSegmentIndex: index)
             let distance = hypot(point.x - centre.x, point.y - centre.y)
             if result == nil || distance < result!.distance {
                 result = (index, centre, distance)
@@ -631,7 +674,6 @@ struct SnakePuzzleView: View {
             x: numberCenter.x + translation.width,
             y: numberCenter.y + translation.height
         )
-        dragPoint = current
         
         let nearest = nearestBlankSegment(to: current)
         let newTarget: Int? = (nearest != nil && nearest!.distance < hoverThreshold) ? nearest!.index : nil
@@ -642,8 +684,6 @@ struct SnakePuzzleView: View {
     /// Handle a release. Returns true if accepted (correct), so the piece is consumed.
     private func handleDrop(translation: CGSize) -> Bool {
         updateHover(translation: translation)
-        _ = dragPoint ?? CGPoint(x: numberCenter.x + translation.width,
-                           y: numberCenter.y + translation.height)
         let dropIndex = targetedIndex
         
         var accepted = false
@@ -658,8 +698,8 @@ struct SnakePuzzleView: View {
                 }
                 accepted = true
                 
-                // Check if puzzle is complete and start NumberSnake animation
-                if isComplete && !isAnimatingHead {
+                // Check if puzzle is complete and start the completion animation
+                if isComplete && !controller.isReplaying {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                         startSnakeAnimation()
                     }
@@ -670,7 +710,6 @@ struct SnakePuzzleView: View {
         }
         
         targetedIndex = nil
-        dragPoint = nil
         return accepted
     }
     
@@ -683,282 +722,35 @@ struct SnakePuzzleView: View {
         }
     }
     
-    // MARK: - Snake Animation Functions (exact from NumberSnake)
+    // MARK: - Celebration
     
-    /// Start the snake animation when puzzle is completed
+    /// Start the completion animation: the snake wakes up and moves off.
     private func startSnakeAnimation() {
-        guard !isAnimatingHead && boardSize != .zero else { return }
-        
-        // Get current head position as starting point
-        let currentHeadPos = segmentCenters[0] ?? CGPoint(x: boardSize.width / 2, y: boardSize.height / 2)
-        
-        // Reset animation state
-        isAnimatingHead = true
-        headPosition = currentHeadPos
-        recordedPath = [currentHeadPos]
-        animationStartTime = Date()
-        animationPhase = 0
-        segmentPositions = [:]
-        exitedSegments = []
-        exitCompleteTime = nil
-        showingWellDone = false
-        snakeOpacity = 1.0
-        currentTableItem = 0
-        tableItemOpacity = 0.0
-        wellDoneOpacity = 1.0
-        wellDoneFadeStartTime = nil
-        
-        // Start manual animation timer (60fps)
-        animationTimer?.invalidate()
-        animationTimer = Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { _ in
-            updateHeadAnimation(startPos: currentHeadPos)
-        }
+        guard !controller.isReplaying else { return }
+        magnifyingRingOpacity = 1
+        completionMessageOpacity = 0
+        previousMagnifyingState = .none
+        controller.startCompletion()
     }
-
-    /// Update head animation with manual interpolation
-    private func updateHeadAnimation(startPos: CGPoint) {
-        guard let startTime = animationStartTime else { return }
-
-        let elapsed = Date().timeIntervalSince(startTime)
-
-        // Phase 1: 10-second perimeter animation
-        let perimeterDuration: TimeInterval = 10.0
-
-        if elapsed < perimeterDuration {
-            // Perimeter phase
-            animationPhase = 0
-            let t = CGFloat(elapsed / perimeterDuration)
-
-            // Apply ease-in-out only at start and finish
-            let easedT = easeInOut(t)
-
-            // Define perimeter waypoints
-            let m: CGFloat = 30
-            let w = boardSize.width, h = boardSize.height
-            let topLeft = CGPoint(x: m, y: m)
-            let bottomLeft = CGPoint(x: m, y: h - m)
-            let bottomRight = CGPoint(x: w - m, y: h - m)
-            let topRight = CGPoint(x: w - m, y: m)
-            let topMiddle = CGPoint(x: w / 2, y: m)
-            let bottomMiddle = CGPoint(x: w / 2, y: h - m)
-
-            // 6 equal phases for smooth continuous motion
-            let phaseDuration = 1.0 / 6.0
-            let phase1End = phaseDuration  // to top-left
-            let phase2End = phase1End + phaseDuration  // to bottom-left
-            let phase3End = phase2End + phaseDuration  // to bottom-right
-            let phase4End = phase3End + phaseDuration  // to top-right
-            let phase5End = phase4End + phaseDuration  // to top-middle
-            _ = phase5End + phaseDuration  // to bottom-middle
-
-            var newPos: CGPoint
-            if easedT < phase1End {
-                newPos = interpolate(from: startPos, to: topLeft, t: easedT / phaseDuration)
-            } else if easedT < phase2End {
-                let phaseElapsed = easedT - phase1End
-                newPos = interpolate(from: topLeft, to: bottomLeft, t: phaseElapsed / phaseDuration)
-            } else if easedT < phase3End {
-                let phaseElapsed = easedT - phase2End
-                newPos = interpolate(from: bottomLeft, to: bottomRight, t: phaseElapsed / phaseDuration)
-            } else if easedT < phase4End {
-                let phaseElapsed = easedT - phase3End
-                newPos = interpolate(from: bottomRight, to: topRight, t: phaseElapsed / phaseDuration)
-            } else if easedT < phase5End {
-                let phaseElapsed = easedT - phase4End
-                newPos = interpolate(from: topRight, to: topMiddle, t: phaseElapsed / phaseDuration)
-            } else {
-                let phaseElapsed = easedT - phase5End
-                newPos = interpolate(from: topMiddle, to: bottomMiddle, t: phaseElapsed / phaseDuration)
-            }
-
-            // All segments follow the head using railway linkage (normal snake motion)
-            let cumulative = RailwayCarriageMove.arcTable(recordedPath)
-            let currentPathLength = cumulative.last ?? 0
-
-            for index in segments.indices {
-                let segmentArc = max(0, currentPathLength - CGFloat(index) * segmentSpacing)
-                segmentPositions[index] = RailwayCarriageMove.sampleAlong(recordedPath, cumulative, segmentArc)
-            }
-
-            headPosition = newPos
-            recordedPath.append(newPos)
-        } else {
-            // Perimeter phase complete, transition to exit phase
-            if animationPhase == 0 {
-                animationPhase = 1
-            }
-
-            if animationPhase == 1 {
-                // Phase 2: Exit phase - segments move downward following head
-                updateExitAnimation(elapsed: elapsed, perimeterDuration: perimeterDuration, startPos: startPos)
-            } else if animationPhase == 2 {
-                // Phase 3: Fade-out phase - fade snake and well done message
-                updateFadeOutAnimation(elapsed: elapsed, perimeterDuration: perimeterDuration)
-            } else if animationPhase == 3 {
-                // Phase 4: Table display phase - show multiplication table
-                updateTableDisplayAnimation(elapsed: elapsed, perimeterDuration: perimeterDuration)
-            } else if animationPhase == 4 {
-                // Phase 5: Well done fade phase - fade well done message then return to menu
-                updateWellDoneFadeAnimation()
+    
+    /// Run the end-of-celebration sequence: ring fades out, text fades in, then text fades out.
+    private func runCelebrationSequence() {
+        withAnimation(.easeInOut(duration: 0.5)) {
+            magnifyingRingOpacity = 0
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            withAnimation(.easeInOut(duration: 0.5)) {
+                completionMessageOpacity = 1
             }
         }
-    }
-
-    /// Update exit animation - segments move downward following head
-    private func updateExitAnimation(elapsed: TimeInterval, perimeterDuration: TimeInterval, startPos: CGPoint) {
-        animationPhase = 1
-
-        let w = boardSize.width, h = boardSize.height
-        let m: CGFloat = 30
-        let bottomMiddle = CGPoint(x: w / 2, y: h - m)
-
-        // Head continues moving downward from bottomMiddle
-        let exitElapsed = elapsed - perimeterDuration
-        let exitSpeed: CGFloat = 100.0  // pixels per second
-        let headY = bottomMiddle.y + CGFloat(exitElapsed) * exitSpeed
-        let headPos = CGPoint(x: bottomMiddle.x, y: headY)
-
-        headPosition = headPos
-        recordedPath.append(headPos)
-
-        // Update segment positions using railway linkage
-        let cumulative = RailwayCarriageMove.arcTable(recordedPath)
-        let currentPathLength = cumulative.last ?? 0
-
-        for index in segments.indices {
-            let segmentArc = max(0, currentPathLength - CGFloat(index) * segmentSpacing)
-            let pos = RailwayCarriageMove.sampleAlong(recordedPath, cumulative, segmentArc)
-            segmentPositions[index] = pos
-
-            // Check if segment has exited the board (passed bottom edge)
-            // Use very large threshold to handle all screen aspect ratios
-            if pos.y > h + 1000 && !exitedSegments.contains(index) {
-                exitedSegments.insert(index)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            withAnimation(.easeInOut(duration: 1.0)) {
+                completionMessageOpacity = 0
             }
-        }
-
-        // Only transition to fade-out phase when ALL segments have exited
-        if exitedSegments.count == segments.count && exitCompleteTime == nil {
-            exitCompleteTime = Date()
-            animationPhase = 2
-            showingWellDone = true
-        }
-    }
-
-    /// Update fade-out animation - fade snake and well done message over 2 seconds
-    private func updateFadeOutAnimation(elapsed: TimeInterval, perimeterDuration: TimeInterval) {
-        animationPhase = 2
-
-        guard let exitComplete = exitCompleteTime else { return }
-
-        let fadeOutDuration: TimeInterval = 2.0
-        let fadeOutElapsed = Date().timeIntervalSince(exitComplete)
-        let t = CGFloat(min(fadeOutElapsed / fadeOutDuration, 1.0))
-
-        snakeOpacity = 1.0 - t
-        wellDoneOpacity = 1.0 - t
-
-        if fadeOutElapsed >= fadeOutDuration {
-            animationPhase = 3
-            tableItemOpacity = 0.0
-            currentTableItem = 0
-        }
-    }
-
-    /// Update table display animation - show multiplication table items
-    private func updateTableDisplayAnimation(elapsed: TimeInterval, perimeterDuration: TimeInterval) {
-        animationPhase = 3
-
-        guard let exitComplete = exitCompleteTime else { return }
-
-        let tableDisplayDuration: TimeInterval = 8.0
-        let tableElapsed = Date().timeIntervalSince(exitComplete) - 2.0  // Subtract fade-out duration
-        let itemDuration = tableDisplayDuration / 13.0  // 13 items total (0-12)
-        let crossFadeDuration = itemDuration * 0.3
-
-        if tableElapsed >= tableDisplayDuration {
-            animationPhase = 4
-            wellDoneOpacity = 1.0
-            wellDoneFadeStartTime = Date()
-            return
-        }
-
-        // Calculate which item to display
-        let itemIndex = Int(tableElapsed / itemDuration)
-        let itemElapsed = tableElapsed - TimeInterval(itemIndex) * itemDuration
-
-        if itemIndex < 13 {
-            currentTableItem = itemIndex
-
-            // Cross-fade in
-            if itemElapsed < crossFadeDuration {
-                tableItemOpacity = itemElapsed / crossFadeDuration
-            }
-            // Stay at full opacity
-            else if itemElapsed < itemDuration - crossFadeDuration {
-                tableItemOpacity = 1.0
-            }
-            // Cross-fade out (except for last item)
-            else if itemIndex < 12 {
-                let fadeOutElapsed = itemElapsed - (itemDuration - crossFadeDuration)
-                tableItemOpacity = 1.0 - (fadeOutElapsed / crossFadeDuration)
-            }
-        }
-    }
-
-    /// Update well done fade animation - fade well done message then return to menu
-    private func updateWellDoneFadeAnimation() {
-        animationPhase = 4
-
-        guard let fadeStart = wellDoneFadeStartTime else { return }
-
-        // Fade well done message over 1 second
-        let fadeDuration: TimeInterval = 1.0
-        let fadeElapsed = Date().timeIntervalSince(fadeStart)
-        let t = CGFloat(min(fadeElapsed / fadeDuration, 1.0))
-
-        wellDoneOpacity = 1.0 - t
-
-        if fadeElapsed >= fadeDuration {
-            // Return to main menu
-            animationTimer?.invalidate()
-            animationTimer = nil
-            animationPhase = 5
-            resetPuzzle()
-            showingTableSelector = true
-        }
-    }
-
-    /// Interpolate between two points
-    private func interpolate(from: CGPoint, to: CGPoint, t: CGFloat) -> CGPoint {
-        CGPoint(
-            x: from.x + (to.x - from.x) * t,
-            y: from.y + (to.y - from.y) * t
-        )
-    }
-
-    /// EaseInOut interpolation function
-    private func easeInOut(_ t: CGFloat) -> CGFloat {
-        RailwayCarriageMove.easeInOut(t)
-    }
-
-    /// Calculate animated position for a segment during completion animation.
-    /// Segments use railway linkage physics - stay at start until pulled by segment in front.
-    private func animatedPosition(for index: Int, in size: CGSize) -> CGPoint {
-        if isAnimatingHead {
-            if index == 0 {
-                return headPosition
-            } else {
-                return segmentPositions[index] ?? curvePosition(index: index, in: size)
-            }
-        } else {
-            return curvePosition(index: index, in: size)
         }
     }
     
     private func resetPuzzle() {
-        // Keep segmentCenters: the layout is unchanged, so the GeometryReader
-        // preferences won't re-fire - clearing them would break hover after reset.
         setupPuzzle()
     }
 }
@@ -1032,6 +824,5 @@ struct TableSelectorView: View {
             }
             .navigationTitle("Snake Puzzle")
             .navigationBarTitleDisplayMode(.inline)
-        }
-    }
+        }   }
 }

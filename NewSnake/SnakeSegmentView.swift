@@ -8,6 +8,7 @@ struct SnakeSegmentView: View {
     let isHovered: Bool
     let isError: Bool
     let size: CGFloat
+    var magnifyScale: CGFloat = 1.0
     
     private var snakeColor: Color {
         let c = TableColors.colorComponentsForTable(table)
@@ -37,7 +38,7 @@ struct SnakeSegmentView: View {
             if !isBlank || state == .correct {
                 // Show number for filled segments or correctly filled blanks
                 Text("\(number)")
-                    .font(.custom("ChalkboardSE-Bold", size: size * 0.4))
+                    .font(.custom("ChalkboardSE-Bold", size: size * 0.4 * magnifyScale))
                     .foregroundColor(.white)
             }
             // Blank segments show nothing - the empty circle speaks for itself

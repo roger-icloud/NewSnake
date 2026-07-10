@@ -4,6 +4,7 @@ struct SnakeHeadView: View {
     let color: Color
     let diameter: CGFloat
     let tableNumber: Int?
+    var magnifyScale: CGFloat = 1.0
 
     var body: some View {
         ZStack {
@@ -19,7 +20,7 @@ struct SnakeHeadView: View {
 
             if let tableNumber {
                 Text("\(tableNumber)")
-                    .font(.system(size: diameter * 0.4, weight: .bold))
+                    .font(.system(size: diameter * 0.4 * magnifyScale, weight: .bold))
                     .foregroundColor(.white)
             }
         }

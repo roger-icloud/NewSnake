@@ -22,13 +22,10 @@ struct GameView: View {
     @State private var showTableSelector = false
     @State private var previousOrientation: UIInterfaceOrientationMask? = nil
     
-    // Touch control and recording
+    // Touch control
     @State private var isDragging = false
-    @State private var recordedPath: [CGPoint] = []
-    @State private var pathTimestamps: [Date] = []
     @State private var dragStartPoint: CGPoint = .zero
     @State private var lastTouchPoint: CGPoint = .zero
-    @State private var useDirectControl = true // Direct position vs vector control
     @State private var fingerOffset: CGFloat = 40 // Offset for finger visibility
 
     private let timer = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
@@ -187,11 +184,7 @@ struct GameView: View {
                 let dt = now.timeIntervalSince(lastUpdate)
                 lastUpdate = now
                 
-                // Only use vector-based movement when not in direct touch control
-                if !(controlMode == .touch && useDirectControl && isDragging) {
-                    game.update(tilt: movementVector, deltaTime: dt)
-                }
-                // Direct control updates are handled immediately in handleTouchDrag
+                game.update(tilt: movementVector, deltaTime: dt)
             }
             .font(.custom("ChalkboardSE-Regular", size: 17, relativeTo: .body))
         }
@@ -287,14 +280,7 @@ struct GameView: View {
         case .tilt:     return motion.tilt
         case .joystick: return joystick.movementVector
         case .keyboard: return keyboard.movementVector
-        case .touch:    
-            if useDirectControl {
-                // Direct control - no vector movement needed
-                return .zero
-            } else {
-                // Vector-based control
-                return isDragging ? calculateTouchVector() : .zero
-            }
+        case .touch:    return .zero // Direct position handled in handleTouchDrag
         }
     }
 
@@ -369,88 +355,21 @@ struct GameView: View {
     private func handleTouchDrag(value: DragGesture.Value, boardSize: CGSize) {
         let currentPoint = value.location
         
-        // Start recording if this is the first drag
         if !isDragging {
             isDragging = true
-            recordedPath = [currentPoint]
-            pathTimestamps = [Date()]
             dragStartPoint = currentPoint
             lastTouchPoint = currentPoint
-        } else {
-            // Record the path with timestamps
-            recordedPath.append(currentPoint)
-            pathTimestamps.append(Date())
         }
         
-        if useDirectControl {
-            // Direct position control - instant response
-            lastTouchPoint = currentPoint
-            
-            // Apply offset for finger visibility (but not for stylus)
-            let adjustedPoint = applyFingerOffset(to: currentPoint)
-            game.updateDirectPosition(adjustedPoint)
-        } else {
-            // Vector-based control (fallback)
-            let deltaX = currentPoint.x - dragStartPoint.x
-            let deltaY = currentPoint.y - dragStartPoint.y
-            let length = sqrt(deltaX * deltaX + deltaY * deltaY)
-            if length > 0 {
-                let directionX = deltaX / length
-                let directionY = deltaY / length
-                // Movement will be handled by movementVector property
-            }
-        }
+        lastTouchPoint = currentPoint
+        
+        // Apply offset for finger visibility
+        let adjustedPoint = applyFingerOffset(to: currentPoint)
+        game.updateDirectPosition(adjustedPoint)
     }
     
     private func handleTouchEnd() {
         isDragging = false
-        
-        // Stop the snake movement - handled by movementVector returning zero when not dragging
-        
-        // Save the recorded journey for potential animation replay
-        if recordedPath.count > 5 { // Only save meaningful paths
-            saveRecordedJourney()
-        }
-        
-        // Clear current recording
-        recordedPath = []
-        pathTimestamps = []
-    }
-    
-    private func calculateTouchVector() -> CGVector {
-        guard recordedPath.count >= 2 else { return .zero }
-        
-        let currentPoint = recordedPath.last!
-        let previousPoint = recordedPath[recordedPath.count - 2]
-        
-        let deltaX = currentPoint.x - previousPoint.x
-        let deltaY = currentPoint.y - previousPoint.y
-        
-        // Normalize the vector and scale by speed
-        let length = sqrt(deltaX * deltaX + deltaY * deltaY)
-        if length > 0 {
-            let speed = min(length / 20, 1.0) // Scale speed based on drag distance
-            return CGVector(dx: (deltaX / length) * speed, dy: (deltaY / length) * speed)
-        }
-        
-        return .zero
-    }
-    
-    private func saveRecordedJourney() {
-        // Create a journey record with path and timestamps
-        let journey = RecordedJourney(
-            path: recordedPath,
-            timestamps: pathTimestamps,
-            table: game.currentTable,
-            date: Date()
-        )
-        
-        // For now, just print the journey info
-        // Later we can save to a database or use for animations
-        print("🐍 Recorded journey: \(journey.path.count) points for table \(journey.table)")
-        
-        // TODO: Save to user's recorded journeys collection
-        // This could be used for puzzle completion animations
     }
     
     // Apply offset for finger visibility while preserving stylus precision
@@ -477,36 +396,5 @@ struct GameView: View {
             // No movement yet, apply offset in a default direction (up)
             return CGPoint(x: point.x, y: point.y - offsetDistance)
         }
-    }
-}
-
-// MARK: - Recorded Journey Model
-
-struct RecordedJourney {
-    let path: [CGPoint]
-    let timestamps: [Date]
-    let table: Int
-    let date: Date
-    
-    // Calculate total duration of the journey
-    var duration: TimeInterval {
-        guard timestamps.count >= 2 else { return 0 }
-        return timestamps.last!.timeIntervalSince(timestamps.first!)
-    }
-    
-    // Get position at a specific time during the journey
-    func position(at time: TimeInterval) -> CGPoint? {
-        guard !path.isEmpty, !timestamps.isEmpty else { return nil }
-        
-        let targetTime = timestamps.first!.addingTimeInterval(time)
-        
-        // Find the timestamp that matches or is closest to our target time
-        for (index, timestamp) in timestamps.enumerated() {
-            if timestamp >= targetTime {
-                return path[min(index, path.count - 1)]
-            }
-        }
-        
-        return path.last
     }
 }
